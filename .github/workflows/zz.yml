@@ -1,0 +1,72 @@
+name: zz
+on: {push: {branches: ['ci-**']}}
+jobs:
+  linux:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential pkg-config libx11-dev libxcursor-dev libxi-dev libxrandr-dev libcairo2-dev libpango1.0-dev libgdk-pixbuf-2.0-dev libglib2.0-dev libssl-dev libxext-dev libwebkit2gtk-4.1-dev >/dev/null
+      - uses: oven-sh/setup-bun@v2
+      - run: bun cmd/ng-build.ts -dbg test_util -run -- -for-ai
+      - run: bun cmd/ng-build.ts -dbg SumatraPDF
+  win:
+    if: false
+    runs-on: windows-2025-vs2026
+    strategy:
+      fail-fast: false
+      matrix: {v: [with]}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 3}
+      - uses: oven-sh/setup-bun@v2
+      - if: matrix.v == 'with'
+        continue-on-error: true
+        run: |
+          bun tests/lint-repo-rules.ts
+          bun cmd/check-clean.ts -gen
+          bun cmd/lint-commit-msg.ts
+      - if: matrix.v == 'with'
+        continue-on-error: true
+        shell: bash
+        run: |
+          CF=$(ls /c/Program\ Files/Microsoft\ Visual\ Studio/*/*/VC/Tools/Llvm/bin/clang-format.exe 2>/dev/null | head -1); "$CF" --version
+          for f in $(git diff --name-only HEAD~2 HEAD~1 | grep -E '\.(cpp|h)$'); do "$CF" --dry-run "$f" 2>&1 | head -5; done
+          bunx prettier --check tests/free-text-rotated-view.ts tests/run-almost-all.ts
+      - if: matrix.v == 'without'
+        shell: bash
+        run: git checkout HEAD~2 -- src
+      - shell: bash
+        run: sed -i 's|^  } finally {|    (await import("./win-automation.ts")).captureWindowToPng(frame, `shot-${rotation}-${USE_NG}.png`);\n  } finally {|' tests/free-text-rotated-view.ts
+      - run: bun cmd/build.ts -asan -dbg
+      - name: orig new test
+        env: {SUMATRA_TEST_EXE: '${{ github.workspace }}\out\dbg64_asan\SumatraPDF-static.exe'}
+        run: bun tests/run-github-ci.ts free-text-rotated-view
+      - name: orig other tests
+        if: matrix.v == 'with'
+        env: {SUMATRA_TEST_EXE: '${{ github.workspace }}\out\dbg64_asan\SumatraPDF-static.exe'}
+        run: |
+          .\out\dbg64_asan\SumatraPDF-static.exe -unit-tests -for-ai
+          bun tests/run-github-ci.ts free-text-annotation-placement free-text-in-place-edit free-text-edit-toolbar free-text-edit-zoom create-annot-enters-edit-mode "annotation clipboard tests" annot-moveable-types stamp-caret-annotation-placement
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'shots-${{ matrix.v }}', path: 'shot-*.png', if-no-files-found: ignore}
+  ng:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - shell: bash
+        run: sed -i 's|^  } finally {|    (await import("./win-automation.ts")).captureWindowToPng(frame, `shot-${rotation}-${USE_NG}.png`);\n  } finally {|' tests/free-text-rotated-view.ts
+      - run: bun cmd/ng-build.ts -dbg SumatraPDF
+      - run: npm install -g typescript
+      - run: bun tests/free-text-rotated-view.ts -ng
+      - if: always()
+        run: |
+          bun tests/free-text-annotation-placement.ts -ng
+          bun tests/free-text-in-place-edit.ts -ng
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: shots-ng, path: 'shot-*.png', if-no-files-found: ignore}
